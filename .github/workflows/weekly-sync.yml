@@ -35,7 +35,13 @@ jobs:
           BEFORE=$(git rev-parse HEAD)
           # Keep this fork's SukiSU/SUSFS edits in overlapping hunks while
           # applying upstream changes everywhere the merge is clean.
-          git merge --no-edit -X ours upstream/dev
+          git merge --no-ff --no-commit -X ours upstream/dev
+          if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+            # The Actions token cannot push workflow files. Keep this fork's
+            # CI definitions and sync the upstream source changes around them.
+            git restore --source="$BEFORE" --staged --worktree -- .github/workflows
+            git commit --no-edit
+          fi
           AFTER=$(git rev-parse HEAD)
           if [ "$BEFORE" != "$AFTER" ]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
