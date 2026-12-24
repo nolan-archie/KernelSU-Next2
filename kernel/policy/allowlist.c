@@ -363,9 +363,6 @@ bool ksu_uid_should_umount(uid_t uid)
 #ifdef CONFIG_KSU_DISABLE_POLICY
     return !__ksu_is_allow_uid(uid);
 #else
-    struct app_profile *profile;
-    bool res;
-
     rcu_read_lock();
     profile = ksu_get_app_profile(uid);
     res = uid_policy_should_umount(uid, profile);

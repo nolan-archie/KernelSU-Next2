@@ -302,6 +302,7 @@ static bool is_uid_exist(uid_t uid, char *package, void *data)
 
 static void track_throne_function(bool prune_only)
 {
+	const struct cred *old_cred = override_creds(ksu_cred);
 	struct file *fp = NULL;
 	int t;
 	long err = -ENOENT;
