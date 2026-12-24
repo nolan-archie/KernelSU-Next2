@@ -69,10 +69,60 @@ jobs:
           path.write_text(source[:source.index(marker)].rstrip() + "\n")
           PY
 
-      - name: Restore Manager activity from before the malformed upstream merge
+      - name: Repair Manager source in the build checkout
         run: |
           git show 90e5ece053477a5d7bb51a57b9dfa9255352e2dc^1:manager/app/src/main/java/com/rifsxd/ksunext/ui/MainActivity.kt \
             > manager/app/src/main/java/com/rifsxd/ksunext/ui/MainActivity.kt
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          activity = Path("manager/app/src/main/java/com/rifsxd/ksunext/ui/MainActivity.kt")
+          source = activity.read_text()
+          composition_local = "val LocalScrollState = compositionLocalOf<ScrollState?> { null }"
+          if source.count(composition_local) != 1:
+              raise SystemExit("Expected one LocalScrollState declaration")
+          source = source.replace(
+              composition_local,
+              composition_local + "\nval LocalNavBarEnabled = compositionLocalOf<State<Boolean>?> { null }",
+          )
+          provider = "LocalSnackbarHost provides snackBarHostState,"
+          if source.count(provider) != 1:
+              raise SystemExit("Expected one Manager snackbar composition provider")
+          source = source.replace(
+              provider,
+              provider + "\n                            LocalNavBarEnabled provides navBarEnabled,",
+          )
+          activity.write_text(source)
+
+          defaults = Path("manager/app/src/main/res/values/strings.xml")
+          translated = Path("manager/app/src/main/res/values-zh-rTW/strings.xml")
+          defaults_text = defaults.read_text()
+          existing = {
+              node.attrib["name"]
+              for node in ET.fromstring(defaults_text)
+              if node.tag == "string" and "name" in node.attrib
+          }
+          translated_root = ET.parse(translated).getroot()
+          missing = [
+              node for node in translated_root
+              if node.tag == "string" and node.attrib.get("name") not in existing
+          ]
+          if not missing:
+              raise SystemExit("Expected translated-only strings to restore defaults for")
+          fallback_xml = "\n".join(ET.tostring(node, encoding="unicode") for node in missing)
+          end = defaults_text.rfind("</resources>")
+          if end < 0:
+              raise SystemExit("Could not find resources closing tag")
+          defaults.write_text(
+              defaults_text[:end]
+              + "    <!-- English fallback for translated-only strings in this source revision. -->\n"
+              + fallback_xml
+              + "\n"
+              + defaults_text[end:]
+          )
+          print(f"Restored {len(missing)} default strings")
+          PYCODE
 
       - name: Build Android ksud payloads
         env:
@@ -115,10 +165,7 @@ jobs:
 
       - name: Build Manager APK
         working-directory: manager
-        run: >-
-          ./gradlew clean assembleRelease
-          -Pandroid.enableAppCompileTimeRClass=false
-          -Pandroid.experimental.enableNewResourceShrinker.preciseShrinking=false
+        run: ./gradlew clean assembleRelease
 
       - name: Upload Manager APK
         uses: actions/upload-artifact@v7
