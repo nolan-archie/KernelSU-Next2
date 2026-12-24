@@ -184,7 +184,6 @@ int ksu_handle_setresuid(uid_t old_uid, uid_t new_uid)
 
     if (unlikely(is_uid_manager(new_uid))) {
         disable_seccomp();
-        ksu_set_task_tracepoint_flag(current);
 
         ksu_mark_task(current, true);
         ksu_install_fd();
@@ -193,7 +192,7 @@ int ksu_handle_setresuid(uid_t old_uid, uid_t new_uid)
 
     if (ksu_is_allow_uid_for_current(new_uid)) {
         disable_seccomp();
-        ksu_set_task_tracepoint_flag(current);
+        ksu_mark_task(current, true);
     } else {
         ksu_unmark_current();
     }
