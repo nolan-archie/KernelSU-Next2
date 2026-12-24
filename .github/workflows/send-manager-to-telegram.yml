@@ -1,0 +1,61 @@
+name: Send Manager APK to Telegram
+run-name: Send KernelSU-Next Manager from run ${{ inputs.build_run_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: GitHub Actions run ID containing the Manager APK artifact
+        required: true
+        type: string
+      source_ref:
+        description: KernelSU-Next source commit used for the APK
+        required: true
+        default: 5ae67a4e597a60230cc142bc82afd75d709ebe65
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  send-manager:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source metadata and Telegram sender
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 0
+
+      - name: Download Manager APK artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: KernelSU-Next-Manager
+          path: dist/manager
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.build_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Telegram sender dependency
+        run: pip3 install telethon
+
+      - name: Send Manager APK to Telegram
+        env:
+          API_ID: ${{ secrets.API_ID }}
+          API_HASH: ${{ secrets.API_HASH }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          MESSAGE_THREAD_ID: ${{ secrets.MESSAGE_THREAD_ID }}
+          COMMIT_MESSAGE: KernelSU-Next Manager APK for source ${{ inputs.source_ref }}
+          COMMIT_URL: ${{ github.server_url }}/${{ github.repository }}/commit/${{ inputs.source_ref }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ inputs.build_run_id }}
+          TITLE: KernelSU-Next Manager Build
+        run: |
+          APK="$(find dist/manager -maxdepth 1 -type f -name '*.apk' -print -quit)"
+          if [ -z "$APK" ]; then
+            echo "Manager APK artifact contains no APK files" >&2
+            exit 1
+          fi
+          export VERSION="$(git rev-list --count HEAD)"
+          python3 scripts/ksunextbot.py "$APK"
