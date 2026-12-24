@@ -320,7 +320,7 @@ static void track_throne_function(bool prune_only)
 	if (IS_ERR(fp)) {
 		pr_err("%s: open " SYSTEM_PACKAGES_LIST_PATH " failed: %ld\n",
 			__func__, err);
-		return;
+		goto out_revert_cred;
 	}
 
 	struct list_head uid_list;
