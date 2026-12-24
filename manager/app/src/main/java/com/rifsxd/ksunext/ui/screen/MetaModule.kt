@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.rifsxd.ksunext.ui.LocalNavBarEnabled
 import com.rifsxd.ksunext.ui.LocalScrollState
 import com.rifsxd.ksunext.ui.rememberScrollConnection
 import androidx.compose.ui.res.stringResource
@@ -56,6 +57,9 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.URL
 import android.content.Intent
+
+private const val NET_CONNECT_TIMEOUT_MS = 15_000
+private const val NET_READ_TIMEOUT_MS = 15_000
 
 data class MetaModule(
     val id: String,
@@ -129,6 +133,8 @@ fun MetaModuleScreen(navigator: DestinationsNavigator) {
         return withContext(Dispatchers.IO) {
             try {
                 val conn = URL(jsonUrl).openConnection() as java.net.HttpURLConnection
+                conn.connectTimeout = NET_CONNECT_TIMEOUT_MS
+                conn.readTimeout = NET_READ_TIMEOUT_MS
                 conn.setRequestProperty("User-Agent", "KernelSU-Next/${BuildConfig.VERSION_CODE}")
                 val text = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
                 conn.disconnect()
@@ -163,7 +169,7 @@ fun MetaModuleScreen(navigator: DestinationsNavigator) {
             val baseList = withContext(Dispatchers.IO) { fetchMetaModulesFromJson(modulesJsonUrl) }
 
             if (baseList == null) {
-                moduleState = MetaModuleState.Error("Failed to load module list")
+                moduleState = MetaModuleState.Error(context.getString(R.string.metamodule_load_failed))
                 return
             }
 
@@ -207,7 +213,7 @@ fun MetaModuleScreen(navigator: DestinationsNavigator) {
                 }
             }
         } catch (e: Exception) {
-            moduleState = MetaModuleState.Error(e.message ?: "Unknown error")
+            moduleState = MetaModuleState.Error(e.message ?: context.getString(R.string.unknown_error))
         }
     }
 
@@ -306,10 +312,10 @@ fun MetaModuleScreen(navigator: DestinationsNavigator) {
                                                 context,
                                                 selectedModule.downloadUrl,
                                                 fileName,
-                                                "Downloading ${selectedModule.name}"
+                                                context.getString(R.string.repo_download_progress, selectedModule.name)
                                             )
                                         } catch (e: Exception) {
-                                            snackBarHost.showSnackbar("Error downloading module: ${e.message}")
+                                            snackBarHost.showSnackbar(context.getString(R.string.repo_download_error, e.message.orEmpty()))
                                             downloadingModuleId = null
                                         }
                                     }
@@ -568,7 +574,7 @@ private fun MetaModuleCard(
                         } else {
                             Icon(
                                 imageVector = Icons.Default.CloudDownload,
-                                contentDescription = "Download",
+                                contentDescription = null,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -615,6 +621,8 @@ private suspend fun fetchLatestReleaseInfo(repoUrl: String): ReleaseInfo? {
         try {
             val stars = try {
                 val htmlConn = URL(repoUrl).openConnection() as java.net.HttpURLConnection
+                htmlConn.connectTimeout = NET_CONNECT_TIMEOUT_MS
+                htmlConn.readTimeout = NET_READ_TIMEOUT_MS
                 htmlConn.setRequestProperty("User-Agent", "KernelSU-Next/${BuildConfig.VERSION_CODE}")
                 htmlConn.setRequestProperty("Accept", "text/html")
                 val html = BufferedReader(InputStreamReader(htmlConn.inputStream)).use { it.readText() }
@@ -630,6 +638,8 @@ private suspend fun fetchLatestReleaseInfo(repoUrl: String): ReleaseInfo? {
             // ── Latest release ZIP ───────────────────────────────────────────
             val latestUrl = "$repoUrl/releases/latest"
             val connection = URL(latestUrl).openConnection() as java.net.HttpURLConnection
+            connection.connectTimeout = NET_CONNECT_TIMEOUT_MS
+            connection.readTimeout = NET_READ_TIMEOUT_MS
             connection.instanceFollowRedirects = false
             connection.setRequestProperty("User-Agent", "KernelSU-Next/${BuildConfig.VERSION_CODE}")
 
@@ -648,6 +658,8 @@ private suspend fun fetchLatestReleaseInfo(repoUrl: String): ReleaseInfo? {
 
             val releasePageUrl = "$repoUrl/releases/expanded_assets/$tagMatch"
             val pageConnection = URL(releasePageUrl).openConnection()
+            pageConnection.connectTimeout = NET_CONNECT_TIMEOUT_MS
+            pageConnection.readTimeout = NET_READ_TIMEOUT_MS
             pageConnection.setRequestProperty("User-Agent", "KernelSU-Next/${BuildConfig.VERSION_CODE}")
 
             val pageHtml = BufferedReader(InputStreamReader(pageConnection.getInputStream())).use {

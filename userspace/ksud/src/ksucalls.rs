@@ -1,5 +1,5 @@
 #![allow(clippy::unreadable_literal)]
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
 use crate::ksu_uapi;
 use std::cell::Cell;
@@ -45,6 +45,7 @@ extern "C" fn sigsys_handler(
             SIGSYS_OCCURRED.with(|occurred| occurred.set(true));
         }
 
+        #[cfg(not(target_arch = "riscv64"))]
         let ucontext = ctx.cast::<libc::ucontext_t>();
         #[cfg(target_arch = "aarch64")]
         {
@@ -54,6 +55,12 @@ extern "C" fn sigsys_handler(
         {
             let rax = libc::REG_RAX as usize;
             (*ucontext).uc_mcontext.gregs[rax] = i64::from(-libc::EPERM);
+        }
+        #[cfg(target_arch = "riscv64")]
+        {
+            let ucontext = ctx.cast::<ksu_uapi::ucontext_t>();
+            (*ucontext).uc_mcontext.__gregs[ksu_uapi::REG_A0 as usize] =
+                (-libc::EPERM) as libc::c_ulong;
         }
     }
 }
@@ -135,19 +142,27 @@ fn init_driver_fd() -> Option<RawFd> {
 
 // ioctl wrapper using libc
 fn ksuctl<T>(request: u32, arg: *mut T) -> Result<i32> {
+    ksuctl_raw(request, arg).map_err(|e| anyhow::anyhow!("ksuctl failed: {e}"))
+}
+
+/// The same call, with the error left as the kernel reported it.
+///
+/// Some commands answer with an errno that is an answer rather than a failure: a profile that
+/// has never been set comes back as ENOENT, and a command the running kernel gates on the
+/// manager comes back as EPERM. A caller that has something to say about those needs to tell
+/// them apart from a driver that is not there at all.
+fn ksuctl_raw<T>(request: u32, arg: *mut T) -> std::io::Result<i32> {
     use std::io;
 
     let fd = *DRIVER_FD.get_or_init(|| init_driver_fd().unwrap_or(-1));
     if fd < 0 {
-        bail!("could not retrieve kernelsu driver fd")
+        return Err(io::Error::other("could not retrieve kernelsu driver fd"));
     }
-    unsafe {
-        let ret = libc::ioctl(fd as libc::c_int, request as i32, arg);
-        if ret < 0 {
-            bail!("ksuctl failed: {}", io::Error::last_os_error())
-        }
-        Ok(ret)
+    let ret = unsafe { libc::ioctl(fd as libc::c_int, request as i32, arg) };
+    if ret < 0 {
+        return Err(io::Error::last_os_error());
     }
+    Ok(ret)
 }
 
 // API implementations
@@ -176,6 +191,11 @@ pub fn is_late_load() -> bool {
 
 pub fn is_lkm() -> bool {
     get_info().flags & ksu_uapi::KSU_GET_INFO_FLAG_LKM != 0
+}
+
+/// Whether the kernel runs module preinit actions on boot.
+pub fn is_preinit_supported() -> bool {
+    get_info().flags & ksu_uapi::KSU_GET_INFO_FLAG_PREINIT != 0
 }
 
 pub const fn uapi_version() -> u32 {
@@ -217,6 +237,13 @@ pub fn report_post_fs_data() {
     report_event(ksu_uapi::EVENT_POST_FS_DATA);
 }
 
+pub fn report_services() -> Result<bool> {
+    let mut cmd = ksu_uapi::ksu_report_event_cmd {
+        event: ksu_uapi::EVENT_SERVICES,
+    };
+    Ok(ksuctl(ksu_uapi::KSU_IOCTL_REPORT_EVENT, &raw mut cmd)? == 1)
+}
+
 pub fn report_boot_complete() {
     report_event(ksu_uapi::EVENT_BOOT_COMPLETED);
 }
@@ -231,6 +258,13 @@ pub fn check_kernel_safemode() -> bool {
     cmd.in_safe_mode != 0
 }
 
+/// Checks whether the kernel requested a fastbootd rescue reboot
+pub fn check_kernel_fastbootd() -> bool {
+    let mut cmd = ksu_uapi::ksu_check_fastbootd_cmd { requested: 0 };
+    let _ = ksuctl(ksu_uapi::KSU_IOCTL_CHECK_FASTBOOTD, &raw mut cmd);
+    cmd.requested != 0
+}
+
 pub fn set_sepolicy(payload: *const u8, payload_len: u64) -> Result<i32> {
     let mut ioctl_cmd = crate::ksu_uapi::ksu_set_sepolicy_cmd {
         data_len: payload_len,
@@ -240,16 +274,29 @@ pub fn set_sepolicy(payload: *const u8, payload_len: u64) -> Result<i32> {
     ksuctl(ksu_uapi::KSU_IOCTL_SET_SEPOLICY, &raw mut ioctl_cmd)
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FeatureState {
+    pub value: u64,
+    pub supported: bool,
+    /// Forced by boot config (ksu_config), the kernel refuses to change it
+    pub forced: bool,
+}
+
 /// Get feature value and support status from kernel
-/// Returns (value, supported)
-pub fn get_feature(feature_id: u32) -> Result<(u64, bool)> {
+pub fn get_feature(feature_id: u32) -> Result<FeatureState> {
     let mut cmd = ksu_uapi::ksu_get_feature_cmd {
         feature_id,
         value: 0,
         supported: 0,
     };
     ksuctl(ksu_uapi::KSU_IOCTL_GET_FEATURE, &raw mut cmd)?;
-    Ok((cmd.value, cmd.supported != 0))
+    let flags = u32::from(cmd.supported);
+    Ok(FeatureState {
+        value: cmd.value,
+        // older kernels report 1 for supported, matching the flag
+        supported: flags & ksu_uapi::KSU_FEATURE_FLAG_SUPPORTED != 0,
+        forced: flags & ksu_uapi::KSU_FEATURE_FLAG_FORCED != 0,
+    })
 }
 
 /// Set feature value in kernel
@@ -272,6 +319,28 @@ pub fn get_sulog_fd() -> Result<RawFd> {
     let mut cmd = ksu_uapi::ksu_get_sulog_fd_cmd { flags: 0 };
     let result = ksuctl(ksu_uapi::KSU_IOCTL_GET_SULOG_FD, &raw mut cmd)?;
     Ok(result)
+}
+
+#[allow(dead_code)]
+pub fn get_uid_policy_snapshot(
+    cmd: &mut ksu_uapi::ksu_get_uid_policy_snapshot_cmd,
+    entries: &mut [ksu_uapi::ksu_uid_policy],
+) -> Result<()> {
+    cmd.entries = entries.as_mut_ptr() as u64;
+    cmd.capacity = u32::try_from(entries.len())?;
+    cmd.reserved = [0; 3];
+    ksuctl(ksu_uapi::KSU_IOCTL_GET_UID_POLICY_SNAPSHOT, cmd)?;
+    Ok(())
+}
+
+#[allow(dead_code)]
+pub fn get_uid_policy_event_fd(generation: u64) -> Result<RawFd> {
+    let mut cmd = ksu_uapi::ksu_get_uid_policy_event_fd_cmd {
+        generation,
+        flags: 0,
+        reserved: 0,
+    };
+    ksuctl(ksu_uapi::KSU_IOCTL_GET_UID_POLICY_EVENT_FD, &raw mut cmd)
 }
 
 /// Get mark status for a process (pid=0 returns total marked count)
@@ -371,6 +440,31 @@ pub fn set_init_pgrp() -> Result<()> {
     Ok(())
 }
 
+/// Look up the addresses of kernel symbols, exported or not.
+///
+/// Returns one entry per name, `None` when the running kernel has no such
+/// symbol.
+pub fn lookup_symbols(names: &[&str]) -> Result<Vec<Option<u64>>> {
+    let mut result = Vec::with_capacity(names.len());
+    for chunk in names.chunks(ksu_uapi::KSU_LOOKUP_SYMBOLS_MAX as usize) {
+        let c_names = chunk
+            .iter()
+            .map(|name| std::ffi::CString::new(*name))
+            .collect::<Result<Vec<_>, _>>()?;
+        let ptrs: Vec<u64> = c_names.iter().map(|name| name.as_ptr() as u64).collect();
+        let mut addrs = vec![0u64; chunk.len()];
+        let mut cmd = ksu_uapi::ksu_lookup_symbols_cmd {
+            names: ptrs.as_ptr() as u64,
+            addrs: addrs.as_mut_ptr() as u64,
+            count: chunk.len() as u32,
+            flags: 0,
+        };
+        ksuctl(ksu_uapi::KSU_IOCTL_LOOKUP_SYMBOLS, &raw mut cmd)?;
+        result.extend(addrs.into_iter().map(|addr| (addr != 0).then_some(addr)));
+    }
+    Ok(result)
+}
+
 pub fn set_ksu_no_new_privs() -> anyhow::Result<()> {
     let result = ksuctl(
         ksu_uapi::KSU_IOCTL_DISABLE_ESCAPE_TO_ROOT,
@@ -380,4 +474,79 @@ pub fn set_ksu_no_new_privs() -> anyhow::Result<()> {
         bail!("unexpected result: {result}");
     }
     Ok(())
+}
+
+fn describe_profile_error(e: &std::io::Error) -> anyhow::Error {
+    match e.raw_os_error() {
+        Some(libc::EPERM) => anyhow::anyhow!(
+            "the kernel refused the app profile command; it is gated on the manager and this \
+             kernel does not accept it from root"
+        ),
+        Some(libc::EOPNOTSUPP) => {
+            anyhow::anyhow!("this kernel was built without app profile support")
+        }
+        _ => anyhow::anyhow!("app profile call failed: {e}"),
+    }
+}
+
+/// The profile stored for `uid`, or `None` when the kernel has none and its defaults apply.
+///
+/// The kernel looks the profile up by uid alone; the key travels with it for its own bookkeeping.
+pub fn get_app_profile(key: &str, uid: i32) -> Result<Option<ksu_uapi::app_profile>> {
+    let mut cmd = ksu_uapi::ksu_get_app_profile_cmd {
+        profile: new_profile(key, uid)?,
+    };
+    let found = (match ksuctl_raw(ksu_uapi::KSU_IOCTL_GET_APP_PROFILE, &raw mut cmd) {
+        Ok(_) => Ok(true),
+        Err(e) if e.raw_os_error() == Some(libc::ENOENT) => Ok(false),
+        Err(e) => Err(e),
+    })
+    .map_err(|e| describe_profile_error(&e))?;
+    Ok(found.then_some(cmd.profile))
+}
+
+pub fn set_app_profile(profile: &ksu_uapi::app_profile) -> Result<()> {
+    let mut cmd = ksu_uapi::ksu_set_app_profile_cmd { profile: *profile };
+    ksuctl_raw(ksu_uapi::KSU_IOCTL_SET_APP_PROFILE, &raw mut cmd)
+        .map_err(|e| describe_profile_error(&e))?;
+    Ok(())
+}
+
+/// An empty profile addressed to one app, which is what both commands take as input.
+pub fn new_profile(key: &str, uid: i32) -> Result<ksu_uapi::app_profile> {
+    let mut profile: ksu_uapi::app_profile = unsafe { std::mem::zeroed() };
+    profile.version = ksu_uapi::KSU_APP_PROFILE_VER;
+    profile.curr_uid = uid;
+    write_c_str(&mut profile.key, key).context("package name")?;
+    Ok(profile)
+}
+
+/// Copy a string into a fixed C array, refusing rather than truncating.
+pub fn write_c_str(dst: &mut [std::os::raw::c_char], src: &str) -> Result<()> {
+    // One byte is owed to the terminator, which the zeroed array already carries.
+    if src.len() >= dst.len() {
+        bail!(
+            "\"{src}\" is longer than the {} bytes the kernel keeps",
+            dst.len() - 1
+        );
+    }
+    if src.contains('\0') {
+        bail!("\"{src}\" contains a null byte");
+    }
+    for (slot, byte) in dst.iter_mut().zip(src.bytes()) {
+        *slot = byte as std::os::raw::c_char;
+    }
+    Ok(())
+}
+
+/// Read a string back out of a fixed C array.
+pub fn read_c_str(src: &[std::os::raw::c_char]) -> String {
+    // c_char is unsigned on arm and signed on x86, and ksud is built for both.
+    #[allow(clippy::unnecessary_cast)]
+    let bytes: Vec<u8> = src
+        .iter()
+        .take_while(|c| **c != 0)
+        .map(|c| *c as u8)
+        .collect();
+    String::from_utf8_lossy(&bytes).into_owned()
 }

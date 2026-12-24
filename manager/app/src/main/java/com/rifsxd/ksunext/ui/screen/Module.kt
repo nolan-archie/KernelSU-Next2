@@ -46,6 +46,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import com.rifsxd.ksunext.ui.LocalNavBarEnabled
 import com.rifsxd.ksunext.ui.LocalScrollState
 import com.rifsxd.ksunext.ui.rememberScrollConnection
 import androidx.compose.ui.res.stringResource
@@ -146,6 +147,12 @@ fun ModuleScreen(navigator: DestinationsNavigator) {
         }
 
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
+
+        // auto-detect: an AnyKernel3 zip picked here flashes as a kernel
+        if (uris.size == 1 && ZipUtils.isAnyKernel3Zip(context, uris.first())) {
+            navigator.navigate(FlashScreenDestination(FlashIt.FlashAnyKernel(uris.first())))
+            return@rememberLauncherForActivityResult
+        }
 
         viewModel.updateZipUris(uris)
 
@@ -540,6 +547,7 @@ private fun ModuleList(
     val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
     val developerOptionsEnabled = prefs.getBoolean("enable_developer_options", false)
+    val softRebootAfterModuleFlash = prefs.getBoolean("soft_reboot_after_module_flash", false)
 
     val loadingDialog = rememberLoadingDialog()
     val confirmDialog = rememberConfirmDialog()
@@ -645,7 +653,7 @@ private fun ModuleList(
             duration = SnackbarDuration.Long
         )
         if (result == SnackbarResult.ActionPerformed) {
-            reboot()
+            reboot(if (softRebootAfterModuleFlash) "soft-reboot" else "")
         }
     }
 
@@ -748,7 +756,7 @@ private fun ModuleList(
                                             duration = SnackbarDuration.Long
                                         )
                                         if (result == SnackbarResult.ActionPerformed) {
-                                            reboot()
+                                            reboot(if (softRebootAfterModuleFlash) "soft-reboot" else "")
                                         }
                                     } else {
                                         val message =
@@ -805,6 +813,7 @@ fun ModuleItem(
     onExpandToggle: () -> Unit,
 ) {
     val viewModel = viewModel<ModuleViewModel>()
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     var showMenu by remember { mutableStateOf(false) }
     var showShortcutDialog by remember { mutableStateOf(false) }
     var shortcutType by remember { mutableStateOf("") }
@@ -832,8 +841,6 @@ fun ModuleItem(
         return p
     }
     
-    val haptic = LocalHapticFeedback.current
-
     val context = LocalContext.current
 
     if (showShortcutDialog) {
@@ -948,8 +955,8 @@ fun ModuleItem(
             .combinedClickable(
                 onClick = onExpandToggle,
                 onLongClick = {
-                    showMenu = true
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    showMenu = true
                 }
             )
     ) {
@@ -1193,6 +1200,15 @@ fun ModuleItem(
                                 )
                             )
                         }
+                        module.preinitWarning()?.let {
+                            LabelItem(
+                                text = stringResource(it),
+                                style = LabelItemDefaults.style.copy(
+                                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            )
+                        }
                         if (module.enabled && !module.remove) {
                             if (module.hasWebUi && filterZygiskModules) {
                                 LabelItem(
@@ -1315,7 +1331,7 @@ fun ModuleItem(
                                             val intent = Intent(Intent.ACTION_VIEW, donateUrl.toUri())
                                             ctx.startActivity(intent)
                                         } catch (e: Exception) {
-                                            Toast.makeText(ctx, "Invalid donate url", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(ctx, ctx.getString(R.string.module_invalid_donate_url), Toast.LENGTH_SHORT).show()
                                         }
                                     },
                                     contentPadding = ButtonDefaults.TextButtonContentPadding
