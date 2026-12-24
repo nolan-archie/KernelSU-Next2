@@ -57,6 +57,18 @@ jobs:
             -o userspace/ksud/.lkm_image_bootstrap.o \
             userspace/ksud/src/lkm_image_bootstrap.S
 
+      - name: Drop stale duplicate soft-reboot code from ksud build copy
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("userspace/ksud/src/init_event.rs")
+          source = path.read_text()
+          marker = "\npub fn soft_reboot() -> Result<()> {"
+          if source.count(marker) != 1:
+              raise SystemExit("Expected one stale duplicate soft_reboot in init_event.rs")
+          path.write_text(source[:source.index(marker)].rstrip() + "\n")
+          PY
+
       - name: Build Android ksud payloads
         env:
           ANDROID_NDK_ROOT: ${{ steps.setup-ndk.outputs.ndk-path }}
