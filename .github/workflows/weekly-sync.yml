@@ -33,7 +33,9 @@ jobs:
           git remote add upstream https://github.com/pershoot/KernelSU-Next.git
           git fetch upstream dev
           BEFORE=$(git rev-parse HEAD)
-          git merge --no-edit upstream/dev
+          # Keep this fork's SukiSU/SUSFS edits in overlapping hunks while
+          # applying upstream changes everywhere the merge is clean.
+          git merge --no-edit -X ours upstream/dev
           AFTER=$(git rev-parse HEAD)
           if [ "$BEFORE" != "$AFTER" ]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
