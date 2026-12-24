@@ -69,6 +69,11 @@ jobs:
           path.write_text(source[:source.index(marker)].rstrip() + "\n")
           PY
 
+      - name: Restore Manager activity from before the malformed upstream merge
+        run: |
+          git show 90e5ece053477a5d7bb51a57b9dfa9255352e2dc^1:manager/app/src/main/java/com/rifsxd/ksunext/ui/MainActivity.kt \
+            > manager/app/src/main/java/com/rifsxd/ksunext/ui/MainActivity.kt
+
       - name: Build Android ksud payloads
         env:
           ANDROID_NDK_ROOT: ${{ steps.setup-ndk.outputs.ndk-path }}
@@ -110,7 +115,10 @@ jobs:
 
       - name: Build Manager APK
         working-directory: manager
-        run: ./gradlew clean assembleRelease
+        run: >-
+          ./gradlew clean assembleRelease
+          -Pandroid.enableAppCompileTimeRClass=false
+          -Pandroid.experimental.enableNewResourceShrinker.preciseShrinking=false
 
       - name: Upload Manager APK
         uses: actions/upload-artifact@v7
