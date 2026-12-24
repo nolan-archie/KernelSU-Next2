@@ -190,7 +190,7 @@ void apply_kernelsu_rules()
     synchronize_rcu();
     ksu_destroy_sepolicy(old_pol);
 
-    reset_avc_cache();
+    reset_avc_cache(pol->latest_granting);
 
 #ifdef CONFIG_KSU_SUSFS
     susfs_set_batch_sid();
